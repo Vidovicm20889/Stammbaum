@@ -12,13 +12,12 @@ in Bearbeitung, setzt sie um, dokumentiert das Ergebnis als Jira-Kommentar und s
 
 **1) MCP-Server registrieren** — im normalen Terminal (PowerShell), NICHT in Claude Code:
 ```powershell
-claude mcp add --transport http atlassian https://mcp.atlassian.com/v1/mcp --scope user
+claude mcp add --transport http atlassian https://mcp.atlassian.com/v2/mcp --scope user
 ```
+(V1 ist veraltet und wird am 2027-03-01 abgeschaltet.)
 - `--scope user` ist **verbindlich**: die Verbindung landet in `C:\Users\<user>\.claude.json`.
   Mit `--scope project` entstünde eine **`.mcp.json` im Repo**, die beim nächsten Commit
   mitginge — unerwünscht.
-- Fallback (Legacy-SSE), falls der HTTP-Endpoint scheitert:
-  `claude mcp add --transport sse atlassian https://mcp.atlassian.com/v1/sse --scope user`
 
 **2) OAuth NUR im Terminal** — ⚠️ die wichtigste Stolperfalle:
 Die **VSCode-Erweiterung kann den OAuth-Flow nicht ausführen** (`/mcp` dort kann nur
@@ -390,10 +389,10 @@ wird — sie ist der einzige zulässige Weg vom Backlog nach „Zu erledigen" f�
 |---|---|---|---|---|---|
 | **B** Story-Autor | `story-autor` | Idee des Nutzers | neuer Vorgang im **Backlog** | nein | **nichts** — der Nutzer gibt frei |
 | **C** Story-Refiner | `story-refiner` | Spalte **Backlog** | fertige Story in „Zu erledigen" | **nein** | Vorschlag an den Nutzer |
-| **A** Jira-Dev | `jira-dev` | Spalte „Zu erledigen" | Umsetzung, Vorgang in „Test" | ja | Vorschlag: `review-agent` |
-| **E** Review-Agent | `review-agent` | Spalte „Test" | Code-Review, bleibt in „Test" oder zurück „In Bearbeitung" (`review-offen`) | nein | Vorschlag: `test-agent` |
-| **F** Test-Agent | `test-agent` | Spalte „Test" (ohne `review-offen`) | Klicktest, „Dokumentation" oder zurück „In Bearbeitung" (`test-offen`) | nein | Vorschlag: `doku-agent` |
-| **G** Doku-Agent | `doku-agent` | Spalte „Dokumentation" | Confluence-Fachdoku, „Erledigt für Deployment" | nein | — |
+| **A** Jira-Dev | `jira-dev` | Spalte „Zu erledigen" | Umsetzung, Vorgang in „Test" | ja | **automatisch**: `review-agent` |
+| **E** Review-Agent | `review-agent` | Spalte „Test" | Code-Review, bleibt in „Test" oder zurück „In Bearbeitung" (`review-offen`) | nein | **automatisch**: `test-agent` |
+| **F** Test-Agent | `test-agent` | Spalte „Test" (ohne `review-offen`) | Klicktest, „Dokumentation" oder zurück „In Bearbeitung" (`test-offen`) | nein | **automatisch**: `doku-agent` |
+| **G** Doku-Agent | `doku-agent` | Spalte „Dokumentation" | Confluence-Fachdoku, „Erledigt für Deployment" | nein | — (wartet auf Kommando für `deploy-manager`) |
 | **D** Deploy-Manager | `deploy-manager` | Spalte **„Erledigt für Deployment"** | Release live, Vorgänge in „Erledigt" | nur Version/Doku/Kleinfix | — |
 
 **Fluss:** `Idee → B → Backlog → C (PFLICHT: verfeinert) → Zu erledigen → A → Test → E (Review) →
@@ -406,8 +405,15 @@ LedgerFlow (dortige Agenten `review-agent`/`test-agent`/`doku-agent`), inklusive
 2026-08-04 am Board nachgezogen). Zwischen „geschrieben" und „wird umgesetzt" liegt weiterhin ein
 menschlicher Freigabeschritt (Refiner → Nutzer entscheidet, ob `jira-dev` startet); zwischen
 „dokumentiert" und „live" bleibt der Kontrollpunkt vor `deploy-manager` seit 23.07.2026
-unverändert bestehen — **E, F und G starten sich nur gegenseitig per Vorschlag, nie automatisch,
-und keines von beiden startet jemals den `deploy-manager`.**
+unverändert bestehen.
+
+⚠️ **Geändert am 05.08.2026 (auf Wunsch des Nutzers):** `review-agent` (E), `test-agent` (F) und
+`doku-agent` (G) werden vom **Hauptagenten** seither **automatisch** direkt nacheinander
+gestartet, sobald der jeweils vorherige Schritt abgeschlossen ist (`jira-dev` → Test → E ohne
+Befund → F bestanden → G) — ohne je Schritt erneut beim Nutzer nachzufragen. **Einzige Ausnahme:
+`deploy-manager` (D) bleibt ausschließlich Kommando-gebunden** und wird von keinem der Agenten
+A/E/F/G jemals automatisch gestartet — das ist die einzige verbleibende Kontrollstufe vor einem
+echten Deployment.
 
 ⚠️ **Geändert am 21.07.2026 (SCRUM-16):** Zuvor legte der Story-Autor direkt in „Zu erledigen" an
 **und startete `jira-dev` automatisch** — ein frisch geschriebenes Ticket konnte dadurch umgesetzt
@@ -499,12 +505,15 @@ für den `doku-agent` bereit (Vorschlag, kein Selbststart). **Durchgefallen:**
 Label `test-offen`, Transition nach `In Bearbeitung` (`31`), Zeile in
 `.claude/agent-inbox/dev.md`.
 
-⚠️ **Kein Loop für E/F/G** — analog zur Begründung bei Modus D: Ein
-zeitgesteuerter Review/Test/Doku würde faktisch denselben menschlichen
-Kontrollpunkt entfernen, den die manuelle Vorschlags-Kette (A schlägt E vor,
-E schlägt F vor, F schlägt G vor) bewusst erhält. Alle drei Modi starten
-**nur** auf Kommando des Nutzers oder als Vorschlag, dem der Nutzer
-zustimmt — nie automatisch.
+⚠️ **Kein zeitgesteuerter Loop für E/F/G** — analog zur Begründung bei
+Modus D: Ein Cron-/Intervall-Loop, der Review/Test/Doku ohne konkreten
+Anlass durchklickt, würde den menschlichen Kontrollpunkt am Ende der Kette
+(vor `deploy-manager`) aushöhlen. **Geändert am 05.08.2026:** Innerhalb
+eines vom Nutzer angestoßenen Umsetzungsdurchlaufs schließt der
+Hauptagent `review-agent` (E), `test-agent` (F) und `doku-agent` (G)
+automatisch aneinander an, ohne je Schritt erneut nachzufragen —
+`deploy-manager` (D) bleibt als einziger der sieben Modi in jedem Fall
+ausschließlich Kommando-gebunden und wird nie automatisch angeschlossen.
 
 ## Modus G — „Doku-Agent" („Dokumentation" ➜ „Erledigt für Deployment")
 
@@ -567,6 +576,11 @@ nicht sehen; er kennt nur sein eigenes Ticket.
    („Release X.YZ – <Datum>": Ticketliste, Änderungen in Nutzersprache, Abnahmetest, manuelle
    Schritte, Risiken). Die Elternseite wird beim ersten Lauf angelegt, falls sie fehlt.
 7. **Jira**: je Vorgang Kommentar mit Version/Commit/Release-Link, dann Status → **„Erledigt"**.
+8. **Aufräumen** (seit 06.08.2026, Pflicht): gemergte Branches des Deploy-Umfangs löschen
+   (`git branch -d`), ticketeigene Worktrees entfernen, ticketeigene Docker-Container/-Volumes
+   entfernen (nicht nur stoppen). Dauerhafte Infrastruktur bleibt unangetastet: der
+   Test-Worktree des `test-agent` und die eine lokale Supabase-Dev-Instanz werden **nie**
+   entfernt. Details: `.claude/agents/deploy-manager.md`, Schritt 8.
 
 ### Regeln
 - **Start nur auf ausdrückliches Kommando des Nutzers.** Kein `/loop`, kein Start durch einen
@@ -582,6 +596,11 @@ nicht sehen; er kennt nur sein eigenes Ticket.
   Dashboard, Citrix-Firewall) — beides landet als ToDo beim Nutzer und im Release-Eintrag.
 - Er fasst **nur** „Erledigt für Deployment" an; „Test"/„Dokumentation" bleiben unberührt, damit
   der Kontrollpunkt vor dem eigentlichen Deploy erhalten bleibt.
+- **Räumt nach erfolgreichem Push selbstständig auf** (seit 06.08.2026, auf Wunsch des Nutzers):
+  gemergte Branches, ticketeigene Worktrees, ticketeigene Docker-Ressourcen — ohne das dem
+  Nutzer als ToDo zu überlassen. Ausgenommen sind ausdrücklich die dauerhafte Infrastruktur
+  (Test-Worktree, die eine lokale Supabase-Instanz) und alles, was nicht zum Deploy-Umfang
+  gehört (das bleibt weiterhin eine ToDo-Zeile für den Nutzer).
 
 ⚠️ **Kein Loop für Modus D** — bewusst. Ein zeitgesteuerter Deploy würde genau den menschlichen
 Kontrollpunkt entfernen, für den die Spalte eingeführt wurde.
