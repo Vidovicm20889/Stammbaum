@@ -35,26 +35,36 @@ const TEXTE: Record<string, Record<string, string>> = {
   de: { ok_subject: "Dein Zugang wurde bestätigt – FamilyRoots",
         ok_body: "Deine Zugangsanfrage wurde bestätigt. Klicke auf den folgenden Link, um dein Passwort zu setzen und dich anzumelden:",
         ok_btn: "Passwort setzen",
+        ex_body: "Deine Zugangsanfrage wurde bestätigt. Du hast bereits ein Konto – melde dich einfach mit deinem bestehenden Passwort an:",
+        ex_btn: "Zur Anmeldung",
         no_subject: "Deine Zugangsanfrage – FamilyRoots",
         no_body: "Deine Zugangsanfrage wurde leider abgelehnt. Bei Fragen wende dich bitte an deinen Familien-Administrator." },
   sr: { ok_subject: "Твој приступ је потврђен – FamilyRoots",
         ok_body: "Твој захтев за приступ је потврђен. Кликни на следећи линк да поставиш лозинку и пријавиш се:",
         ok_btn: "Постави лозинку",
+        ex_body: "Твој захтев за приступ је потврђен. Већ имаш налог – једноставно се пријави са постојећом лозинком:",
+        ex_btn: "Пријава",
         no_subject: "Твој захтев за приступ – FamilyRoots",
         no_body: "Твој захтев за приступ је нажалост одбијен. За питања се обрати админу породице." },
   hr: { ok_subject: "Tvoj pristup je potvrđen – FamilyRoots",
         ok_body: "Tvoj zahtjev za pristup je potvrđen. Klikni na sljedeći link da postaviš lozinku i prijaviš se:",
         ok_btn: "Postavi lozinku",
+        ex_body: "Tvoj zahtjev za pristup je potvrđen. Već imaš račun – jednostavno se prijavi sa postojećom lozinkom:",
+        ex_btn: "Prijava",
         no_subject: "Tvoj zahtjev za pristup – FamilyRoots",
         no_body: "Tvoj zahtjev za pristup nažalost je odbijen. Za pitanja se obrati administratoru obitelji." },
   ba: { ok_subject: "Tvoj pristup je potvrđen – FamilyRoots",
         ok_body: "Tvoj zahtjev za pristup je potvrđen. Klikni na sljedeći link da postaviš lozinku i prijaviš se:",
         ok_btn: "Postavi lozinku",
+        ex_body: "Tvoj zahtjev za pristup je potvrđen. Već imaš račun – jednostavno se prijavi sa postojećom lozinkom:",
+        ex_btn: "Prijava",
         no_subject: "Tvoj zahtjev za pristup – FamilyRoots",
         no_body: "Tvoj zahtjev za pristup nažalost je odbijen. Za pitanja se obrati administratoru porodice." },
   en: { ok_subject: "Your access was approved – FamilyRoots",
         ok_body: "Your access request has been approved. Click the link below to set your password and sign in:",
         ok_btn: "Set password",
+        ex_body: "Your access request has been approved. You already have an account – just sign in with your existing password:",
+        ex_btn: "Sign in",
         no_subject: "Your access request – FamilyRoots",
         no_body: "Your access request was unfortunately rejected. If you have questions, please contact your family administrator." },
 };
@@ -65,6 +75,21 @@ const WRAP = (inner: string) => `
   background:#f6f1e7;color:#2c2418;padding:28px 26px;border:1px solid #d8c9a8;border-radius:14px;">
   <h2 style="color:#7a2a2a;margin:0 0 16px;">FamilyRoots</h2>${inner}
   <p style="margin-top:26px;font-size:12px;color:#8a7a5a;">familyroots.club</p></div>`;
+
+// Auth-User-ID zu einer E-Mail (generateLink liefert sie bei email_exists nicht) — paginiert suchen.
+async function findeUserIdPerEmail(email: string): Promise<string | undefined> {
+  const admin = createClient(SUPABASE_URL, SERVICE_KEY);
+  const ziel = email.trim().toLowerCase();
+  for (let page = 1; page <= 200; page++) {
+    const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 200 });
+    if (error) throw error;
+    const users = data?.users ?? [];
+    const treffer = users.find((u) => String(u.email ?? "").toLowerCase() === ziel);
+    if (treffer) return treffer.id;
+    if (users.length < 200) break;
+  }
+  return undefined;
+}
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -117,22 +142,45 @@ Deno.serve(async (req) => {
     let mailWarnung: string | null = null;
 
     if (aktion === "bestaetigen") {
+      // Hat die E-Mail schon ein Konto (z. B. Person war bereits Mitglied einer anderen Familie),
+      // schlägt der Invite mit "email_exists" fehl -> dann bestehendes Konto verwenden statt abbrechen.
+      let userId: string | undefined;
+      let setPasswortUrl = APP_URL;
+      let kontoExistierte = false;
       const { data: linkData, error: linkErr } = await admin.auth.admin.generateLink({
         type: "invite", email: a.email, options: { redirectTo: APP_URL },
       });
-      if (linkErr) throw linkErr;
-      const userId = linkData.user?.id;
-      const setPasswortUrl = linkData.properties?.action_link ?? APP_URL;
+      if (linkErr) {
+        if ((linkErr as { code?: string }).code !== "email_exists") throw linkErr;
+        kontoExistierte = true;
+        userId = await findeUserIdPerEmail(a.email);
+        if (!userId) throw linkErr;
+      } else {
+        userId = linkData.user?.id;
+        setPasswortUrl = linkData.properties?.action_link ?? APP_URL;
+      }
 
       if (userId) {
-        await admin.from("mitgliedschaften").insert({ user_id: userId, familie_id: a.familie_id, rolle: a.rolle });
+        // Bestehende Mitgliedschaft/Rolle NIE überschreiben oder herabstufen (Rolle bleibt, wie sie ist).
+        const { data: vorhanden } = await admin.from("mitgliedschaften").select("id")
+          .eq("user_id", userId).eq("familie_id", a.familie_id).limit(1);
+        if (!vorhanden || !vorhanden.length) {
+          await admin.from("mitgliedschaften").insert({ user_id: userId, familie_id: a.familie_id, rolle: a.rolle });
+        }
       }
       // Person verknüpfen: wenn der Admin eine bestehende Baum-Person gewählt hat ->
       // personen.user_id setzen (DB-Trigger berechnet daraus die Blutlinien-Admin-Rechte).
-      // Sonst (keine Auswahl) wie bisher eine eigenständige Person aus den Anfragedaten anlegen.
+      // Sonst (keine Auswahl) wie bisher eine eigenständige Person aus den Anfragedaten anlegen —
+      // außer das Konto hat schon eine Person (sonst Dublette).
+      let hatSchonPerson = false;
+      if (userId && kontoExistierte) {
+        const { data: eigene } = await admin.from("personen").select("id").eq("user_id", userId).limit(1);
+        hatSchonPerson = !!(eigene && eigene.length);
+      }
       if (userId && person_id) {
-        await admin.from("personen").update({ user_id: userId }).eq("id", person_id);
-      } else if (a.vorname || a.nachname) {
+        // nur verknüpfen, wenn die Karte noch keinem anderen Konto gehört
+        await admin.from("personen").update({ user_id: userId }).eq("id", person_id).is("user_id", null);
+      } else if ((a.vorname || a.nachname) && !hatSchonPerson) {
         await admin.from("personen").insert({
           familie_id: a.familie_id, vorname: a.vorname ?? "", nachname: a.nachname ?? "",
           geburtsdatum: a.geburtsdatum ?? null,
@@ -147,10 +195,10 @@ Deno.serve(async (req) => {
       await admin.from("registrierungs_anfragen").update({ status: "bestaetigt" }).eq("id", a.id);
 
       try {
-        const inner = `<p>${esc(T(sprache, "ok_body"))}</p>
+        const inner = `<p>${esc(T(sprache, kontoExistierte ? "ex_body" : "ok_body"))}</p>
           <div style="text-align:center;margin:24px 0;">
             <a href="${setPasswortUrl}" style="display:inline-block;background:#7a2a2a;color:#fff;
-              text-decoration:none;padding:12px 26px;border-radius:8px;">${esc(T(sprache, "ok_btn"))}</a></div>`;
+              text-decoration:none;padding:12px 26px;border-radius:8px;">${esc(T(sprache, kontoExistierte ? "ex_btn" : "ok_btn"))}</a></div>`;
         await sendMail(a.email, T(sprache, "ok_subject"), WRAP(inner));
       } catch (mailErr) { console.error("Mail (bestaetigen) fehlgeschlagen:", mailErr); mailWarnung = String(mailErr); }
     } else {

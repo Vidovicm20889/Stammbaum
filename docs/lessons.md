@@ -191,3 +191,17 @@ Bereiche (Tags) zum Wiederfinden: `[PDF]` `[RLS]` `[Realtime]` `[Datum]` `[i18n]
   Vor dem Sperren fragen: Brauche ich hier je einen gezielten Treffer? Wenn ja → nicht sperren.
 - **Sackgassen:** Am Pfadformat (`./datei` vs. `//abs/pfad`) zu drehen ändert nichts — die Sperre
   wirkt korrekt, sie ist nur breiter als erwartet.
+
+### 2026-12-20 — Zugangsanfrage akzeptieren scheitert bei bestehendem Konto [Edge Functions/Auth]
+- **Symptom:** In „Obavještenja" → „Прихвати" erscheint „Грешка при слању: Edge Function returned a
+  non-2xx status code". Die Anfrage bleibt `offen`. Der Text verrät nichts (supabase-js kapselt die
+  Antwort der Function).
+- **Ursache:** `anfrage-bearbeiten` rief für JEDE Bestätigung `auth.admin.generateLink({type:"invite"})`
+  auf. Hat die E-Mail schon ein Konto (hier: Person war bereits `familien_admin` in 3 Familien und
+  stellte trotzdem eine neue Anfrage), wirft das `AuthApiError … email_exists` (422) → Function-500.
+  Gefunden über die Function-Logs (`query_logs`, Quelle `function_logs`), nicht über das Frontend.
+- **Lösung:** Bei `email_exists` das bestehende Konto per `listUsers` suchen und weiterverwenden:
+  Mitgliedschaft nur anlegen, wenn für diese Familie noch keine existiert (nie überschreiben/
+  herabstufen), keine zweite Person anlegen, Mail mit Login- statt Passwort-Link (`ex_body`/`ex_btn`).
+- **Merksatz:** Jede Funktion, die Konten per Invite anlegt, muss „E-Mail existiert schon" als
+  Normalfall behandeln. Bei „non-2xx" im Frontend zuerst die Function-Logs lesen.
